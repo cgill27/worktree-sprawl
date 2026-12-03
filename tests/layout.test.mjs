@@ -120,6 +120,15 @@ assert.deepEqual(buttonFit(inTabs, MOD), { sheet: false, lined: false }); // the
 const sheetBar = clone(shipped);
 find(sheetBar, "tabs").content.mod = "sheet-tabs";
 assert.deepEqual(buttonFit(withButton(sheetBar, MOD, "tabs").tree, MOD), { sheet: true, lined: false });
+// A personal clone of sheet-tabs (mod.clone, "sheet-tabs-<name>") is the same bar, also under another block id.
+for (const [name, sheet] of [["sheet-tabs-graph", true], ["sheet-tabsx", false], ["my-tabs", false]]) {
+  const cloned = clone(shipped);
+  find(cloned, "tabs").content.mod = name;
+  assert.equal(buttonFit(withButton(cloned, MOD, "tabs").tree, MOD).sheet, sheet, name);
+}
+const renamed = clone(shipped);
+Object.assign(find(renamed, "tabs"), { id: "bar", content: { mod: "sheet-tabs-graph" } });
+assert.deepEqual(buttonFit(withButton(renamed, MOD, "tabs").tree, MOD), { sheet: true, lined: false });
 assert.deepEqual(buttonFit(inStatus, MOD), { sheet: false, lined: false }); // a row of its own
 assert.deepEqual(buttonFit(withButton(mine, MOD, "status").tree, MOD), { sheet: false, lined: true }); // beside the usage meter
 assert.deepEqual(buttonFit(shipped, MOD), { sheet: false, lined: false }); // no button

@@ -12,7 +12,8 @@ const SIZE = { sidebar: { px: 36 }, tabs: { px: 112 }, status: { px: 104 } };
 
 const kidsOf = (n) => (Array.isArray(n?.children) ? n.children : []);
 const isButton = (n, mod) => n?.id === BUTTON_ID || (n?.content?.mod === mod && n?.content?.props?.mode === "toolbar");
-const isTabs = (n) => n?.id === "tabs" || ["tabs", "sheet-tabs"].includes(n?.content?.mod);
+const isSheetTabs = (mod) => typeof mod === "string" && /^sheet-tabs(-|$)/.test(mod); // Herdr's sheet-tabs or a personal clone of it
+const isTabs = (n) => n?.id === "tabs" || n?.content?.mod === "tabs" || isSheetTabs(n?.content?.mod);
 const isSpaces = (n) => n?.id === "spaces" || n?.content?.mod === "spaces" || n?.content?.props?.part === "spaces";
 const isStatus = (n) => n?.id === "status" || n?.content?.mod === "workspace-status";
 const isTabArea = (n) => n?.content?.tab != null;
@@ -66,7 +67,7 @@ const LINED = ["usage-limits", "workspace-status", "project-presets-launcher"];
 export function buttonFit(tree, mod) {
   const hit = locate(tree, mod);
   const beside = kidsOf(hit?.above.at(-1)).filter((n) => n !== hit.node);
-  return { sheet: beside.find(isTabs)?.content?.mod === "sheet-tabs", lined: beside.some((n) => LINED.includes(n?.content?.mod)) };
+  return { sheet: isSheetTabs(beside.find(isTabs)?.content?.mod), lined: beside.some((n) => LINED.includes(n?.content?.mod)) };
 }
 
 /** Takes the button out of `n`, with a row made only to hold it; the strip that row stood in for shows again. */

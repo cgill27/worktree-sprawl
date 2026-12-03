@@ -20,7 +20,7 @@ Spaces list (`slot: "sidebar"`, the default: 28px high, full width), in its
 tab-bar row (`"tabs"`: 26px high, a bottom border, and the press stops at the
 button because the bar drags the window) or in its status row (`"status"`:
 20px high). It draws to match what its block sits beside (`buttonFit` in
-`layout.js`, from `layout()`): beside Herdr's `sheet-tabs` bar it stands in a
+`layout.js`, from `layout()`): beside Herdr's `sheet-tabs` bar (or a clone named `sheet-tabs-<name>`) it stands in a
 35px strip on the bar's bottom edge like that bar's own controls (28px high,
 no background, no line under it); in a status row whose other blocks draw a
 line along the top (`usage-limits`, `workspace-status`, the Project Presets
@@ -190,7 +190,7 @@ All colors come from `theme()` unless the person picks their own.
     button goes right under it, or at the end of a column named
     `spaces-section` (after other launcher buttons).
   - **Tab bar:** right after the tab bar (`id: "tabs"`, else the block showing
-    the `tabs` or `sheet-tabs` mod), 112px wide, when that is in a row; otherwise
+    the `tabs` mod, `sheet-tabs` or a clone of it named `sheet-tabs-<name>`), 112px wide, when that is in a row; otherwise
     the tab bar is wrapped in a row `tabs-row` that takes its size.
   - **Status bar:** right after a status bar block (`id: "status"` or the
     `workspace-status` mod), 104px wide. Without one: in the nearest column
