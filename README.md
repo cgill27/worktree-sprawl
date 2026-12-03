@@ -118,11 +118,19 @@ Or ask your agent to install it from this repo; `RECIPE.md` describes the whole 
 
 Then open **⚙ Settings** and add the folders your worktrees live in.
 
-**A Worktrees button in the tab bar (optional).** Open **⚙ Settings** and click **Add to layout** under **Tab bar button**. The button goes beside the tab bar; it focuses the Worktrees tab in the current space, or opens one.
+**A Worktrees button (optional).** Open **⚙ Settings**, pick a **Position** under **Worktrees button** and click **Add to layout**. The button focuses the Worktrees tab in the current space, or opens one. It can sit in one of three places:
 
-Herdr replaces its own layouts (`main`, `terminals`, `win98`) every time it starts, so a button added to one of those would be gone after a restart. When the layout you are using is one of them, **Add to layout** makes a copy with the button in it (`<name>-worktrees`) and switches to the copy; your original is not touched. When it is a layout of your own, the block is added to that layout's file. A layout that already has the button is left alone, so it is never added twice.
+| Position | Where the button goes |
+| --- | --- |
+| **Sidebar** (the default) | Under the Spaces list. |
+| **Tab bar** | At the end of the tab bar. |
+| **Status bar** | At the start of the row under the terminals. A layout with no such row gets one, 28px high. |
 
-To do it by hand, add the block in `layout-snippet.json` to a row of a layout of your own, such as the row that holds the `tabs` block, cloning a shipped layout first:
+Once the button is in the layout, picking another position moves it there. A layout that has nothing to put the button beside (no Spaces list, say) is left as it is, and a notification says so.
+
+Herdr replaces its own layouts (`main`, `terminals`, `win98`) every time it starts, so a button added to one of those would be gone after a restart. When the layout you are using is one of them, **Add to layout** makes a copy with the button in it (`<name>-worktrees`) and switches to the copy; your original is not touched. When it is a layout of your own, that layout's file is changed. The button is never added twice: a layout that already has one gets it moved.
+
+To do it by hand, add the block in `layout-snippet.json` to a layout of your own, cloning a shipped layout first. Its `slot` (`sidebar`, `tabs` or `status`) chooses how the button is drawn, so set it to match where you put the block:
 
 ```sh
 herdr-app do layout.clone '{"name":"main","as":"my-main"}'
@@ -171,15 +179,15 @@ rsync -a --delete --exclude='*.d.ts' ~/code/worktree-sprawl/mods/worktree-sprawl
 
 **"This view could not be re-rendered" with "interrupted".** Herdr stops a draw that takes too long and keeps showing the last one that worked. Turn on **⚙ Settings → Diagnostics** and include the "Render timing" line in a bug report: it names the slow part.
 
-**The Worktrees button disappeared after restarting Herdr.** It was added to one of Herdr's own layouts, which Herdr restores on every start (the edited one is kept as `<name>-edited`). Open the tab with `herdr-app do tab.new --name Worktrees --mod worktree-sprawl`, then use **⚙ Settings → Tab bar button → Add to layout**, which puts it in a copy that stays.
+**The Worktrees button disappeared after restarting Herdr.** It was added to one of Herdr's own layouts, which Herdr restores on every start (the edited one is kept as `<name>-edited`). Open the tab with `herdr-app do tab.new --name Worktrees --mod worktree-sprawl`, then use **⚙ Settings → Worktrees button → Add to layout**, which puts it in a copy that stays.
 
 **Errors.** `herdr-app status` lists errors from mods. Cache problems are logged with the prefix `worktree-sprawl:`.
 
 ## Development
 
 ```sh
-node --test tests/                           # sort rules, platform and git checks, the layout button, the tab bar button's render
-herdr-app check mods/worktree-sprawl         # loads and renders the tab once (not the tab bar button)
+node --test tests/                           # sort rules, platform and git checks, placing the button in a layout, the button's render and its Settings card
+herdr-app check mods/worktree-sprawl         # loads and renders the tab once (not the Worktrees button)
 ```
 
 `herdr-app check` doesn't run click handlers or later states, so also try a change in the running app. Test removal against throwaway worktrees (`git worktree add /tmp/wt-test-1 -b wt-test-1`, then add `/tmp` in Settings), never real work.

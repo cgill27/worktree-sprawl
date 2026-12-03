@@ -12,7 +12,7 @@ import { squarify, snap } from "./treemap.js";
 import { tileSortValue, groupSortValue, groupTotals, comparator, normalizeListState, clickColumn, setListMode } from "./sorting.js";
 import { platformProblem, gitProblem } from "./checks.js";
 import { readDemo, demoData } from "./demo.js";
-import { hasToolbarButton, withToolbarButton, copyName, isShippedLayout } from "./layout.js";
+import { PLACES, hasToolbarButton, buttonPlace, buttonFit, isPlaced, withButton, copyName, isShippedLayout } from "./layout.js";
 import { G, H as HC, R, T, tokens, toggleSwitch, button, card, cardHeader, pageTitle, mutedText, metaLabel, segmented, notice, controlInput, statCell } from "./ui.js";
 
 const MOD = "worktree-sprawl";
@@ -31,6 +31,12 @@ const REGENERABLE = new Set(["node_modules", "dist", "build", "out", "target", "
 const SIDE_WIDTH = 330;
 const REPO_HEADER = 20;
 const SETTINGS_KEY = "worktree-sprawl.settings";
+/** Where the Worktrees button can sit (layout.js PLACES): the name Settings shows, and what a layout lacks when it can't go there. */
+const PLACE_INFO = {
+  sidebar: { label: "Sidebar", where: "in the sidebar, under the Spaces list", missing: "no Spaces list to put it under" },
+  tabs: { label: "Tab bar", where: "beside the tab bar", missing: "no tab bar to put it beside" },
+  status: { label: "Status bar", where: "in the status bar, under the terminals", missing: "no column of terminals to put a status bar under" },
+};
 const SCALE_MIN = 0.8, SCALE_MAX = 1.75, SCALE_STEP = 0.05;
 const SCALE_PRESETS = [0.9, 1, 1.15, 1.3, 1.5];
 // The type and control scale as shipped; the live T / HC are these times the text scale.
@@ -380,6 +386,7 @@ async function repoRecords(repoRoot) {
 export default class WorktreeSprawl extends View {
   init(_props, cx) {
     this.toolbarMode = props()?.mode === "toolbar";
+    this.slot = props()?.slot;      // where the button's block sits; a block added by hand has none and draws for the tab bar
     if (this.toolbarMode) return;
 
     this.keys = cx.focus_handle();  // holds the keyboard after a click on a worktree: Delete, Enter, Escape
@@ -978,11 +985,12 @@ export default class WorktreeSprawl extends View {
   }
 
   /**
-   * Settings → Tab bar button: puts the Worktrees launcher button beside the tab bar, once. Herdr replaces
-   * its own layouts on every start, so for one of those the button goes into a copy ("<name>-worktrees")
-   * that becomes the shown layout; a layout of the person's own gets the block in its file.
+   * Settings → Worktrees button: puts the launcher button at `place` in the shown layout, moving it when the
+   * layout has it somewhere else. Herdr replaces its own layouts on every start, so for one of those the
+   * button goes into a copy ("<name>-worktrees") that becomes the shown layout; a layout of the person's own
+   * is changed in its file.
    */
-  addToolbarButton(cx) {
+  placeButton(place, cx) {
     if (this.demo || this.addingButton) return;
     this.addingButton = true;
     cx.notify();
@@ -990,26 +998,29 @@ export default class WorktreeSprawl extends View {
       try {
         const name = shared("layout") ?? "main";
         const file = (n) => `${appHome()}/layouts/${n}.json`;
-        const noTabBar = () => new Error(`"${name}" has no tab bar block to put it beside. Add the block in layout-snippet.json by hand.`);
-        if (hasToolbarButton(layout(), MOD)) {
-          notify({ title: "The Worktrees button is already in this layout", level: "info" });
+        const info = PLACE_INFO[place];
+        const moved = hasToolbarButton(layout(), MOD);
+        const title = moved ? "Worktrees button moved" : "Worktrees button added";
+        const put = (tree) => {
+          const made = withButton(tree, MOD, place);
+          if (!made.added) throw new Error(`"${name}" has ${info.missing}. Add the block in layout-snippet.json by hand.`);
+          return `${JSON.stringify(made.tree, null, 2)}\n`;
+        };
+        if (isPlaced(layout(), MOD, place)) {
+          notify({ title: `The Worktrees button is already ${info.where}`, level: "info" });
         } else if (isShippedLayout(name, await readTextFile(`${appHome()}/installed.json`))) {
-          const { tree, added } = withToolbarButton(layout(), MOD);
-          if (!added) throw noTabBar();
           const as = copyName(name, layouts());
-          await writeTextFile(file(as), `${JSON.stringify(tree, null, 2)}\n`, null);
+          await writeTextFile(file(as), put(layout()), null);
           run("layout.switch", { name: as });
-          notify({ title: "Worktrees button added", body: `"${name}" is Herdr's own layout, so the button is in a copy, "${as}", which is now shown.`, level: "success" });
+          notify({ title, body: `"${name}" is Herdr's own layout, so the button is in a copy, "${as}", which is now shown.`, level: "success" });
         } else {
           const text = await readTextFile(file(name));
           if (text == null) throw new Error(`Couldn't read layouts/${name}.json.`);
-          const { tree, added } = withToolbarButton(JSON.parse(text), MOD);
-          if (!added) throw noTabBar();
-          await writeTextFile(file(name), `${JSON.stringify(tree, null, 2)}\n`, text);
-          notify({ title: "Worktrees button added", body: `It's beside the tab bar in "${name}".`, level: "success" });
+          await writeTextFile(file(name), put(JSON.parse(text)), text);
+          notify({ title, body: `It's ${info.where} in "${name}".`, level: "success" });
         }
       } catch (error) {
-        notify({ title: "Couldn't add the Worktrees button", body: String(error?.message ?? error), level: "warning" });
+        notify({ title: "Couldn't place the Worktrees button", body: String(error?.message ?? error), level: "warning" });
       }
       this.addingButton = false;
       scx.notify();
@@ -1040,6 +1051,7 @@ export default class WorktreeSprawl extends View {
       repoColors: Array.isArray(p.repoColors) ? p.repoColors : [],
       cache: p.cache !== false,
       debug: p.debug === true,
+      buttonPlace: PLACES.includes(p.buttonPlace) ? p.buttonPlace : PLACES[0],
       cacheTtlMin: TTL_CHOICES.includes(p.cacheTtlMin) ? p.cacheTtlMin : 15,
     };
   }
@@ -1143,7 +1155,7 @@ export default class WorktreeSprawl extends View {
   // ------------------------------------------------------------ render
 
   render(cx) {
-    // The tab bar button: init() returns before the tab's own state exists, so nothing below applies.
+    // The Worktrees button: init() returns before the tab's own state exists, so nothing below applies.
     if (this.toolbarMode) return this.toolbar();
     this.renderPrefs = null;
     this.renderPrefs = this.prefs();
@@ -1248,16 +1260,53 @@ export default class WorktreeSprawl extends View {
       .p(G.lg).gap(G.md).children(body);
   }
 
+  /** The Worktrees button, drawn for the part of the window its block sits in. */
   toolbar() {
     const t = theme();
+    const icon = (size) => svg(`mods/${MOD}/icon.svg`).size(size).flex_none();
+    const lit = (style) => style.bg(t.hover).text_color(t.foreground);
+    const fit = buttonFit(layout(), MOD);   // what the button sits beside, so it lines up with it
+    if (this.slot === "sidebar") {
+      return h_flex().size_full().px(8).items_center().bg(t.chrome)
+        .child(h_flex().id("wtm-open").h(28).w_full().px(8).gap(9)
+          .items_center().rounded(8).text_size(13).text_color(t.muted).cursor_pointer()
+          .hover(lit)
+          .on_click(() => showWorktrees())
+          .child(icon(14))
+          .child("Worktrees"));
+    }
+    if (this.slot === "status") {
+      return h_flex().size_full().px(8).items_center().bg(t.chrome)
+        .when(fit.lined, (el) => el.border_t(1).border_color(t.border))
+        .child(h_flex().id("wtm-open").h(20).px(8).gap(6).flex_none()
+          .items_center().rounded(5).text_size(11.8).text_color(t.muted).cursor_pointer()
+          .hover(lit)
+          .on_click(() => showWorktrees())
+          .child(icon(13))
+          .child("Worktrees"));
+    }
+    // The tab bar moves the window when dragged, so the press stops at the button.
+    const stop = (_event, cx) => cx.stop_propagation();
+    if (fit.sheet) {
+      // Herdr's own tab bar: its controls stand in a 35px strip on the bar's bottom edge, with no line under the bar.
+      return h_flex().size_full().pr(12).justify_end()
+        .child(h_flex().h(35).self_end().flex_none().items_center()
+          .child(h_flex().id("wtm-open").h(28).px(9).gap(6).flex_none()
+            .items_center().rounded(7).text_size(12.5).text_color(t.muted).cursor_pointer()
+            .hover(lit)
+            .on_mouse_down("left", stop)
+            .on_click(() => showWorktrees())
+            .child(icon(14))
+            .child("Worktrees")));
+    }
     return h_flex().size_full().pr(6).items_center()
       .bg(t.chrome).border_b(1).border_color(t.border)
       .child(h_flex().id("wtm-open").h(26).px(8).gap(5).flex_none()
         .items_center().rounded(6).text_size(12).bg(t.chrome).text_color(t.muted)
-        .hover((style) => style.bg(t.hover).text_color(t.foreground))
-        .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+        .hover(lit)
+        .on_mouse_down("left", stop)
         .on_click(() => showWorktrees())
-        .child(svg(`mods/${MOD}/icon.svg`).size(14))
+        .child(icon(14))
         .child("Worktrees"));
   }
 
@@ -1932,17 +1981,30 @@ export default class WorktreeSprawl extends View {
 
   buttonCard(c) {
     const name = shared("layout") ?? "main";
-    const has = hasToolbarButton(layout(), MOD);
+    const at = buttonPlace(layout(), MOD);                 // where the shown layout has the button; null: nowhere
+    // A button added by hand draws for the tab bar wherever it is, so no place is lit: picking one puts it there properly.
+    const chosen = !at ? this.prefs().buttonPlace : isPlaced(layout(), MOD, at) ? at : "";
+    const state = !at ? "This layout has no Worktrees button"
+      : PLACE_INFO[at] ? `The button is ${PLACE_INFO[at].where}` : "The button is somewhere else in this layout";
+    const pick = (key, cx) => {
+      this.savePrefs({ buttonPlace: key });
+      if (at) this.placeButton(key, cx); else cx.notify();
+    };
     return card(c, G.lg, G.md)
-      .child(cardHeader("Tab bar button",
-        "A Worktrees button beside the tab bar that opens this tab. Herdr replaces its own layouts each time it starts, so for one of those the button is added to a copy of the layout, which is then shown.", c))
+      .child(cardHeader("Worktrees button",
+        "A Worktrees button that opens this tab, in the sidebar, the tab bar or the status bar. Herdr replaces its own layouts each time it starts, so for one of those the button is added to a copy of the layout, which is then shown.", c))
+      .child(h_flex().w_full().flex_wrap().gap(G.md).items_center().justify_between()
+        .child(v_flex().gap(2).min_w(180)
+          .child(div().text_size(T.value).font_medium().child("Position"))
+          .child(div().text_size(T.label).text_color(c.dim).child(at ? "Pick another place to move the button there." : "Where Add to layout puts the button.")))
+        .child(segmented("wtm-button-place", PLACES.map((key) => ({ key, label: PLACE_INFO[key].label })), chosen, pick, c)))
       .child(h_flex().w_full().gap(G.md).items_center().justify_between().px(G.md).py(G.sm)
         .rounded(R.control).bg(c.muted).border_1().border_color(c.border)
         .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(div().text_size(T.value).font_medium().truncate().child(has ? "The button is in this layout" : "This layout has no Worktrees button"))
+          .child(div().text_size(T.value).font_medium().truncate().child(state))
           .child(div().text_size(T.label).text_color(c.dim).truncate().child(`Shown layout: ${name}`)))
-        .child(button("wtm-add-button", has ? "Added" : "Add to layout", (_e, cx) => this.addToolbarButton(cx), c,
-          { variant: has ? "ghost" : "primary", disabled: has || this.addingButton })));
+        .child(button("wtm-add-button", at ? "Added" : "Add to layout", (_e, cx) => this.placeButton(this.prefs().buttonPlace, cx), c,
+          { variant: at ? "ghost" : "primary", disabled: Boolean(at) || this.addingButton })));
   }
 
   foldersCard(c, m) {

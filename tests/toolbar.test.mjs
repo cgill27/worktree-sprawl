@@ -1,4 +1,4 @@
-// The tab bar button (props { mode: "toolbar" }) draws, and opens the Worktrees tab when clicked.
+// The Worktrees button (props { mode: "toolbar" }) draws in each place, and opens the Worktrees tab when clicked.
 // Run from the package root: node tests/toolbar.test.mjs
 //
 // `herdr-app check` only draws the tab itself, so a mistake in the button's copy of the mod shows
@@ -98,6 +98,18 @@ assert.equal(shown.handlers.on_click?.length, 1, "the button has one click handl
 // A second render is the same: nothing was left half-set by the first.
 assert.deepEqual(walk(view.render(cx)).text, ["Worktrees"]);
 
+// Placed from Settings, the block says where it sits (props.slot): each place draws the same label and one click.
+for (const slot of ["sidebar", "tabs", "status"]) {
+  globalThis.__wt.herdr.props = () => ({ mode: "toolbar", slot });
+  const placed = new WorktreeSprawl();
+  placed.init({}, cx);
+  const drawn = walk(placed.render(cx));
+  assert.deepEqual(drawn.text, ["Worktrees"], `the ${slot} button is labelled Worktrees`);
+  assert.equal(drawn.handlers.on_click?.length, 1, `the ${slot} button has one click handler`);
+  // Only the tab bar moves the window when dragged, so only that button keeps the press to itself.
+  assert.equal(drawn.handlers.on_mouse_down?.length ?? 0, slot === "tabs" ? 1 : 0);
+}
+
 // Clicking it opens the Worktrees tab when this space has none.
 shown.handlers.on_click[0]({}, cx);
 assert.deepEqual(ran, [["tab.new", { name: "Worktrees", mod: "worktree-sprawl" }]]);
@@ -107,5 +119,79 @@ ran.length = 0;
 globalThis.__wt.herdr.panes = () => [{ pane: "pane-1", tab: "tab-1", mod: "worktree-sprawl" }];
 shown.handlers.on_click[0]({}, cx);
 assert.deepEqual(ran, [["pane.focus", { pane: "pane-1" }]]);
+
+// Settings > Worktrees button: the card shows where the button is, adds it at the chosen place and moves it.
+const { buttonPlace } = await import(new URL("layout.js", MOD_DIR).href);
+const MOD = "worktree-sprawl";
+const count = (n) => (n.content?.mod === MOD ? 1 : 0) + (n.children ?? []).reduce((sum, c) => sum + count(c), 0);
+const store = { layout: "mine" };
+const mine = { id: "root", type: "row", children: [
+  { id: "sidebar", type: "column", children: [{ id: "spaces", type: "block", content: { mod: "spaces" } }, { id: "agents", type: "block", content: { mod: "agents" } }] },
+  { id: "work", type: "column", children: [{ id: "tabs", type: "block", size: { px: 42 }, content: { mod: "tabs" } }, { id: "main", type: "block", content: { tab: "active" } }] },
+] };
+const files = { "/h/installed.json": JSON.stringify({ "layout:main": {} }), "/h/layouts/mine.json": JSON.stringify(mine), "/h/layouts/main.json": JSON.stringify(mine) };
+const notes = [];
+const jobs = [];
+ran.length = 0;
+Object.assign(globalThis.__wt.herdr, {
+  shared: (key) => store[key],
+  setShared: (key, value) => { store[key] = value; },
+  appHome: () => "/h",
+  layout: () => JSON.parse(files[`/h/layouts/${store.layout}.json`]),
+  layouts: () => ["main", "mine"],
+  readTextFile: async (path) => files[path] ?? null,
+  writeTextFile: async (path, text) => { files[path] = text; },
+  notify: (note) => { notes.push(note.title); },
+});
+const scx = { ...cx, spawn: (job) => { jobs.push(job(scx)); } };
+const settings = new WorktreeSprawl();
+/** The card as drawn now: its text, and its clicks in order (Sidebar, Tab bar, Status bar, Add to layout). */
+const card = () => { const drawn = walk(settings.buttonCard(colors)); return { text: drawn.text, click: drawn.handlers.on_click }; };
+const press = async (index) => { card().click[index]({}, scx); await Promise.all(jobs.splice(0)); };
+const shownPlace = () => buttonPlace(globalThis.__wt.herdr.layout(), MOD);
+
+let drawn = card();
+assert.deepEqual(drawn.text.filter((line) => ["Sidebar", "Tab bar", "Status bar"].includes(line)), ["Sidebar", "Tab bar", "Status bar"]);
+assert.ok(drawn.text.includes("This layout has no Worktrees button"));
+assert.equal(drawn.click.length, 4);
+
+// With no button, picking a place only saves the choice; Add to layout puts the button there.
+await press(2);
+assert.equal(store["worktree-sprawl.settings"].buttonPlace, "status");
+assert.equal(shownPlace(), null);
+await press(0);
+assert.equal(store["worktree-sprawl.settings"].buttonPlace, "sidebar");
+await press(3);
+assert.equal(shownPlace(), "sidebar"); // the layout's own file was changed
+assert.deepEqual(notes, ["Worktrees button added"]);
+assert.ok(card().text.includes("The button is in the sidebar, under the Spaces list"));
+
+// With the button there, picking another place moves it.
+await press(1);
+assert.equal(shownPlace(), "tabs");
+assert.equal(count(globalThis.__wt.herdr.layout()), 1);
+assert.deepEqual(notes, ["Worktrees button added", "Worktrees button moved"]);
+await press(2);
+assert.equal(shownPlace(), "status");
+assert.equal(store["worktree-sprawl.settings"].buttonPlace, "status");
+await press(3); // "Added": disabled, nothing happens
+assert.equal(notes.length, 3);
+
+// One of Herdr's own layouts is not changed: the button goes into a copy, which is then shown.
+store.layout = "main";
+store["worktree-sprawl.settings"] = undefined; // back to the default place, the sidebar
+const shippedBefore = files["/h/layouts/main.json"];
+await press(3);
+assert.equal(files["/h/layouts/main.json"], shippedBefore);
+assert.equal(buttonPlace(JSON.parse(files["/h/layouts/main-worktrees.json"]), MOD), "sidebar");
+assert.deepEqual(ran, [["layout.switch", { name: "main-worktrees" }]]);
+
+// A layout with nowhere to put it: a toast says so and nothing is written.
+store.layout = "bare";
+files["/h/layouts/bare.json"] = JSON.stringify({ id: "root", type: "row", children: [{ id: "main", type: "block", content: { tab: "active" } }] });
+const bareBefore = files["/h/layouts/bare.json"];
+await press(3);
+assert.equal(files["/h/layouts/bare.json"], bareBefore);
+assert.equal(notes.at(-1), "Couldn't place the Worktrees button");
 
 console.log("all toolbar tests passed");

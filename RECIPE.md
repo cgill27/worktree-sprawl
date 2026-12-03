@@ -14,10 +14,18 @@ after a confirmation and always with `git worktree remove` (branches are kept).
 
 The mod opens as a tab whose only pane is the mod (`tab.new {name: "Worktrees",
 mod: "worktree-sprawl"}`), filling the work area. A second copy of the mod with
-`props: {mode: "toolbar"}` is a small "Worktrees" button (icon + label, 26px
-high, chrome background, hover background) placed in the layout's tab-bar row,
-next to other launcher buttons. Clicking it focuses the existing Worktrees tab
-in the active space or opens one.
+`props: {mode: "toolbar", slot}` is a small "Worktrees" button (icon + label,
+chrome background, hover background) placed in the layout's sidebar under the
+Spaces list (`slot: "sidebar"`, the default: 28px high, full width), in its
+tab-bar row (`"tabs"`: 26px high, a bottom border, and the press stops at the
+button because the bar drags the window) or in its status row (`"status"`:
+20px high). It draws to match what its block sits beside (`buttonFit` in
+`layout.js`, from `layout()`): beside Herdr's `sheet-tabs` bar it stands in a
+35px strip on the bar's bottom edge like that bar's own controls (28px high,
+no background, no line under it); in a status row whose other blocks draw a
+line along the top (`usage-limits`, `workspace-status`, the Project Presets
+launcher) it draws that line too. Without a `slot` it draws as for the tab bar. Clicking it focuses
+the existing Worktrees tab in the active space or opens one.
 
 Inside the tab, top to bottom, on the theme's `canvas`, padded 16px:
 
@@ -78,8 +86,9 @@ Inside the tab, top to bottom, on the theme's `canvas`, padded 16px:
      delete** / **Deselect**. When anything is selected, a **"n selected"** card
      lists them (click a name to pin it, ✕ to deselect) with **Delete n
      selected**.
-5. **Settings page** (scrolling, max 820px wide): cards **Tab bar button** (after Worktree
-   folders: whether the shown layout has the launcher button, and **Add to
+5. **Settings page** (scrolling, max 820px wide): cards **Worktrees button** (after Worktree
+   folders: a **Position** control, Sidebar / Tab bar / Status bar; where the shown
+   layout has the launcher button, or that it has none; and **Add to
    layout**), **Worktree folders**
    (list with worktree counts or the error, Remove; an input with Browse… and
    Add; Reset to defaults), **Caching** (toggle with `?`; "Re-measure disk use
@@ -161,16 +170,38 @@ All colors come from `theme()` unless the person picks their own.
 - **Can't run here:** every scan first checks the platform and, until it has
   seen a usable one, `git --version`. On Windows, or with git missing or older
   than 2.31, the scan stops and a "Scan failed" notice says why (`checks.js`).
-- **Tab bar button** (Settings card): shows whether the shown layout has the
+- **Worktrees button** (Settings card): shows where the shown layout has the
   launcher button (any block showing this mod with `mode: "toolbar"`) and offers
-  **Add to layout** when it doesn't; it never adds a second one. For one of
+  **Add to layout** when it has none; it never adds a second one. **Position**
+  (Sidebar, the default; Tab bar; Status bar) is saved with the other settings
+  as `buttonPlace`. With no button it is where Add to layout puts one; with a
+  button, picking a position moves the button there (the old block is taken
+  out, with a row made only to hold it). A button added by hand has no `slot`,
+  so no position is lit until one is picked. For one of
   Herdr's own layouts (listed in `installed.json` as `layout:<name>`), which
   Herdr replaces on every start, it writes `layout()` plus the block to
   `layouts/<name>-worktrees.json` and runs `layout.switch`; for the person's own
-  layout it adds the block to that layout's file (`writeTextFile` with the text
-  it read). The block goes right after the tab bar (`id: "tabs"`, else the block
-  showing the `tabs` mod) when that is in a row; otherwise the tab bar is wrapped
-  in a row that takes its size. No tab bar: a toast says to add the snippet by hand.
+  layout it changes that layout's file (`writeTextFile` with the text
+  it read). Where the block goes:
+  - **Sidebar:** under the Spaces list (`id: "spaces"`, else the block showing
+    the `spaces` mod or `part: "spaces"`). The list is wrapped in a column
+    `spaces-section` that takes its size and `min`/`max`, the button (36px) under
+    it. When the list is already the only stretching block of its column, the
+    button goes right under it, or at the end of a column named
+    `spaces-section` (after other launcher buttons).
+  - **Tab bar:** right after the tab bar (`id: "tabs"`, else the block showing
+    the `tabs` or `sheet-tabs` mod), 112px wide, when that is in a row; otherwise
+    the tab bar is wrapped in a row `tabs-row` that takes its size.
+  - **Status bar:** right after a status bar block (`id: "status"` or the
+    `workspace-status` mod), 104px wide. Without one: in the nearest column
+    above the block showing the active tab, at the start of that column's last
+    row. When that row is empty (the 8px strip under the terminals in Herdr's
+    main layout), it is hidden and a row `worktree-sprawl-status-row` (28px: the
+    button, then a spacer) is put in its place; moving the button away removes
+    that row and shows the strip again. When the column has no such row, the
+    button's row is added at its end.
+  A layout with nothing to put the button beside is not changed: a toast says
+  to add the snippet by hand.
 - **One operation at a time:** scans, removals and prunes never overlap; a scan
   asked for meanwhile (a timer tick, a folder change) runs afterwards, and a
   scan whose folders changed while it ran is discarded and redone.
@@ -206,14 +237,14 @@ All colors come from `theme()` unless the person picks their own.
 - **Layout:** no layout of its own. The person's layout gets one block for the
   launcher button, e.g. in the tab-bar row:
   `{ "id": "worktree-sprawl-toolbar-button", "type": "block", "size": { "px": 112 },
-  "content": { "mod": "worktree-sprawl", "props": { "mode": "toolbar" } } }`.
+  "content": { "mod": "worktree-sprawl", "props": { "mode": "toolbar", "slot": "tabs" } } }`.
   `mod.json` is `{ "place": "none", "title": "Worktree Sprawl" }`.
-- **Files:** `main.js` (the view; its tab bar button is rendered and clicked by
+- **Files:** `main.js` (the view; its Worktrees button and the Settings card that places it are rendered and clicked by
   `tests/toolbar.test.mjs`, in Node with stand-ins for Herdr's modules), `treemap.js` (pure squarified layout and
   pixel snapping), `sorting.js` (pure sort values and comparator, tested by
   `tests/sorting.test.mjs`), `checks.js` (pure: the Windows and git-version
-  messages, tested by `tests/checks.test.mjs`), `layout.js` (pure: adds the launcher button
-  to a layout tree, tested by `tests/layout.test.mjs`), `demo.js` (made-up worktrees
+  messages, tested by `tests/checks.test.mjs`), `layout.js` (pure: puts the launcher button
+  into a layout tree at one of the three places, or moves it, tested by `tests/layout.test.mjs`), `demo.js` (made-up worktrees
   for screenshots, read from `data/worktree-sprawl.demo`; while shown, nothing
   is scanned, cached, removed or pruned), `ui.js` (shadcn-style UI helpers: tokens, button with
   primary/secondary/outline/ghost/danger, card, segmented, toggleSwitch,
