@@ -82,7 +82,7 @@ When a worktree's folder was deleted by hand, git still has a record of it. A ba
 - **Colours:** every agent-status, orphan, selection and repository color, with presets or a hex value.
 - **Diagnostics:** off by default. On, a line under the title shows how long each part of drawing the tab took, the slowest draw so far, and any that Herdr cut off.
 
-![Settings: worktree folders, caching and text size](docs/screenshots/07-settings.png)
+![Settings: worktree folders, the Worktrees button position, caching and text size](docs/screenshots/07-settings.png)
 
 ### The first scan
 
