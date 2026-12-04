@@ -57,12 +57,12 @@ Select orphans with the checkbox on a block or row, the group checkbox on a repo
 For one worktree the quick way is the keyboard: click an orphan, press **Delete** (or Backspace), then **Enter**. Delete opens the confirmation for the worktree in the panel, or for every selected orphan when some are ticked; the panel's **Delete…** button does the same. In the confirmation, Enter removes the clean worktrees and **Esc** cancels. Discarding uncommitted changes or local files has no key: that always takes a click on its button. Esc also unpins a worktree.
 
 - Worktrees with uncommitted changes, or with ignored local files that git would delete along with the folder (`.env`, local config; build output such as `node_modules` and `dist` doesn't count), are listed separately with a sample of the files. You choose between removing only the clean ones and removing all of them.
-- Removal runs `git worktree remove` one worktree at a time. `--force` is used only for a worktree with uncommitted changes, and only after you chose to discard them.
-- Right before each removal the mod checks again that no terminal is inside and that the worktree isn't locked. If the lock state can't be read, the worktree is skipped.
-- Worktrees locked with `git worktree lock` can't be selected.
+- Removal runs `git worktree remove` one worktree at a time. `--force` is used only for a worktree that the confirmation listed with uncommitted changes, that still has them at that moment, and only after you chose to discard them.
+- Right before each removal the mod checks again that no terminal is inside and that the worktree isn't locked, and reads the worktree's uncommitted changes and ignored local files again. If the lock state or the worktree's git state can't be read, the worktree is skipped. Choosing to discard covers only what the confirmation listed for each worktree: one listed as clean, or without local files, that has gained uncommitted changes or local files since is skipped.
+- Worktrees locked with `git worktree lock` can't be selected. With a git older than 2.36, a worktree whose path contains a newline can't be selected either: that git can't report its lock reliably.
 - Branches are never deleted, so unpushed commits stay on their branch.
-- Nothing is removed from cached results: a removal waits for a complete scan and measurement in this session. If you confirm while a scan is running, the tab says "Removing n worktrees when the scan finishes…" and starts by itself; Esc cancels it.
-- Removing the clean ones never discards anything: a worktree that has gained uncommitted changes or local files since you confirmed is skipped.
+- Nothing is removed from cached results or from an incomplete scan: a removal waits for a complete scan and measurement in this session. A scan is incomplete when `find` fails in one of the folders, even partway (an unreadable subfolder, a folder that no longer exists): the tab shows what was found with a "Scan incomplete" notice naming the folder, deleting stays off (the delete actions open no confirmation), and that result isn't cached, also when caching is turned on afterwards. If you confirm while a scan is running, the tab says "Removing n worktrees when the scan finishes…" and starts by itself; Esc cancels it.
+- Removing the clean ones never discards anything: a worktree that has gained uncommitted changes or local files since the scan is skipped, because both are read again right before it is removed.
 
 | Orphans selected | The confirmation |
 |---|---|
@@ -171,7 +171,7 @@ rsync -a --delete --exclude='*.d.ts' ~/code/worktree-sprawl/mods/worktree-sprawl
 
 **A worktree is missing.** Its folder isn't under any folder listed in Settings, or it is more than 5 levels below one. Main checkouts and submodules are left out on purpose: only linked worktrees are shown.
 
-**The delete buttons are disabled.** They stay off while a scan, a measurement, a removal or a prune is running, and until one full scan and measurement has finished in this session. Press **↻ Refresh** and wait for "Updated".
+**The delete buttons are disabled.** They stay off while a scan, a measurement, a removal or a prune is running, and until one full scan and measurement has finished in this session. Press **↻ Refresh** and wait for "Updated". If the header says "Incomplete scan" instead, one of the folders in Settings couldn't be fully read; the notice and Settings name it. Fix it or remove that folder, then refresh.
 
 **A worktree in use shows as an orphan.** Orphan status depends on a live terminal's folder being inside the worktree. A terminal on another machine, or one outside Herdr, doesn't count. Check before deleting.
 

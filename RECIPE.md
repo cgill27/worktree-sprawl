@@ -141,10 +141,16 @@ All colors come from `theme()` unless the person picks their own.
   separately with a sample of the files; it offers "Remove N clean" or "Remove
   all N, discard changes / local files". Removal runs
   `git -C <repo> worktree remove [--force] <path>` one at a time (`--force` only
-  for uncommitted changes, after that choice). Right before each one it resolves
-  symlinks and re-checks that no live terminal is inside and that
-  `git worktree list --porcelain` still reads and doesn't show it locked
-  (unreadable lock state = skip). Then `git worktree prune` per repo, a toast
+  for uncommitted changes the confirmation listed and it still has, after that choice). Right before
+  each one it resolves symlinks and re-checks that no live terminal is inside and
+  that `git worktree list --porcelain` still reads and doesn't show it locked
+  (unreadable lock state = skip), then runs `git status` and the ignored-files
+  listing again: a worktree that now has changes or local files is skipped, and
+  one whose state can't be read is skipped either way. The discard choice covers,
+  per worktree, only what the clicked confirmation listed for it (captured at the
+  click and kept while a removal waits for a scan): listed changes are forced,
+  listed local files go with the folder, anything not listed skips it
+  (`removalDecision` in `guards.js`). Then `git worktree prune` per repo, a toast
   ("Removed 4 worktrees · Freed about 2.1 GB. Branches were kept."), and a
   rescan. Branches are never deleted. The header's delete buttons are enabled only
   after a complete scan and measurement this session, and never while scanning,
@@ -152,7 +158,12 @@ All colors come from `theme()` unless the person picks their own.
   ask during a scan; a removal confirmed while a scan runs (or before one has
   finished) is kept as `pendingRemove`, shown as "Removing n worktrees when the
   scan finishes…" (Esc cancels), and starts by itself when the scan ends, or is
-  dropped with a toast if the scan fails. The 60 s refresh doesn't start while
+  dropped with a toast if the scan fails or is incomplete. A scan is incomplete
+  when `find` exits non-zero for a folder, whatever it printed: the worktrees it
+  found are shown under a "Scan incomplete" notice naming the folder, the header
+  reads "Incomplete scan", deleting stays off (Delete actions and the Delete key
+  open no confirmation, only a toast) and nothing is cached: `writeCache` writes
+  only a complete scan of this session, also when caching is switched on later. The 60 s refresh doesn't start while
   a confirmation is open. "Remove N clean" (and Enter) never forces: a worktree
   that has uncommitted changes or local files by the time it runs is skipped.
 - **Orphan counts** (header, "All worktrees" row, repository rows, Overview)
@@ -243,7 +254,9 @@ All colors come from `theme()` unless the person picks their own.
   `tests/toolbar.test.mjs`, in Node with stand-ins for Herdr's modules), `treemap.js` (pure squarified layout and
   pixel snapping), `sorting.js` (pure sort values and comparator, tested by
   `tests/sorting.test.mjs`), `checks.js` (pure: the Windows and git-version
-  messages, tested by `tests/checks.test.mjs`), `layout.js` (pure: puts the launcher button
+  messages, tested by `tests/checks.test.mjs`), `guards.js` (pure: reads the NUL-separated output of
+  find, git and sh, decides whether a find result is complete and whether a worktree may be removed
+  given its state read just now, tested by `tests/guards.test.mjs`), `layout.js` (pure: puts the launcher button
   into a layout tree at one of the three places, or moves it, tested by `tests/layout.test.mjs`), `demo.js` (made-up worktrees
   for screenshots, read from `data/worktree-sprawl.demo`; while shown, nothing
   is scanned, cached, removed or pruned), `ui.js` (shadcn-style UI helpers: tokens, button with
@@ -264,13 +277,15 @@ All colors come from `theme()` unless the person picks their own.
 - **Commands:** `tab.new {name, mod}`, `layout.switch {name}`, `pane.focus`, `pane.zoom`, `agent.focus`,
   `terminal.peek`, `space.new {folder}`.
 - **Programs:** `find -H <root> -maxdepth 5 ( -name node_modules -o -name .venv -o
-  -name .terraform ) -prune -o -name .git -type f -print`; per worktree
-  `git rev-parse --path-format=absolute --git-dir --git-common-dir`,
+  -name .terraform ) -prune -o -name .git -type f -print0`; per worktree
+  `git rev-parse --path-format=absolute --git-dir` and the same with `--git-common-dir`,
   `git status --porcelain=v2 --branch --untracked-files=normal`,
   `git log -1 --format=%ct%x09%s`, `git rev-list --count HEAD --not --remotes`;
-  `git ls-files --others --ignored --exclude-standard --directory
-  --no-empty-directory` (local files); per repo `git worktree list --porcelain`
-  (locked, prunable); `/bin/sh -c 'for p; do (cd -- "$p" && pwd -P) || echo; done'`
+  `git ls-files -z --others --ignored --exclude-standard --directory
+  --no-empty-directory` (local files); per repo `git worktree list --porcelain -z`
+  (locked, prunable; without `-z` for a git older than 2.36, where a worktree
+  whose path has a newline gets "lock state unknown": `lockUnknown` in `guards.js`);
+  `/bin/sh -c 'for p; do (cd -- "$p" && pwd -P); printf "\0"; done'`
   to resolve symlinks for terminal folders, worktrees and lock records;
   `du -sk <path>`
   (4 at a time, 5-minute timeout); `git worktree remove`, `git worktree prune`;
@@ -295,7 +310,15 @@ All colors come from `theme()` unless the person picks their own.
   path used at `git worktree add`, and configured folders may be symlinks.
   Otherwise an in-use worktree can look orphaned or a locked one unlocked.
 - Fail closed: unreadable lock state blocks removal; an unlistable ignored-file
-  set counts as "has local files".
+  set counts as "has local files"; a `git status` or an ignored-files listing
+  that fails right before a removal skips it, whatever was chosen to discard; a `find` that exits non-zero keeps deleting off.
+- Paths can contain newlines, so every list of paths is read NUL-separated
+  (`-print0`, `-z`, a `printf '\0'` after each `pwd -P`). `git status
+  --porcelain=v2` stays line-based: only its entries are counted, and git quotes
+  a newline inside a path there.
+- The scan's git state is stale by the time a confirmation is answered, and
+  `git worktree remove` deletes ignored files without asking, so the state is
+  read again right before each removal.
 - Herdr has no way to stop a terminal starting in a folder between the final
   check and `git worktree remove` (milliseconds). That window can't be closed
   from a mod.

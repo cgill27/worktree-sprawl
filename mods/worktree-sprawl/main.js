@@ -11,6 +11,7 @@ import { exec, home, appHome, readTextFile, writeTextFile, window as appWindow, 
 import { squarify, snap } from "./treemap.js";
 import { tileSortValue, groupSortValue, groupTotals, comparator, normalizeListState, clickColumn, setListMode } from "./sorting.js";
 import { platformProblem, gitProblem } from "./checks.js";
+import { chomp, readFind, readPhysical, PHYSICAL_SCRIPT, localEntries, readStatus, readWorktreeList, lockUnknown, freshState, removalDecision } from "./guards.js";
 import { readDemo, demoData } from "./demo.js";
 import { PLACES, hasToolbarButton, buttonPlace, buttonFit, isPlaced, withButton, copyName, isShippedLayout } from "./layout.js";
 import { G, H as HC, R, T, tokens, toggleSwitch, button, card, cardHeader, pageTitle, mutedText, metaLabel, segmented, notice, controlInput, statCell } from "./ui.js";
@@ -24,10 +25,6 @@ const SCAN_DEPTH = 5;
 const REFRESH_MS = 60_000;
 const TTL_CHOICES = [5, 15, 60, 360];   // minutes: on open, disk sizes older than this are measured again
 const CACHE_VERSION = 2;
-// Ignored entries that tools recreate; anything else ignored (.env, local config) is "local files".
-const REGENERABLE = new Set(["node_modules", "dist", "build", "out", "target", ".next", ".nuxt", ".turbo", ".cache",
-  "coverage", ".terraform", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle",
-  "bin", "obj", ".DS_Store", ".idea", ".vscode", "tmp", ".parcel-cache", ".svelte-kit", ".angular", "vendor"]);
 const SIDE_WIDTH = 330;
 const REPO_HEADER = 20;
 const SETTINGS_KEY = "worktree-sprawl.settings";
@@ -119,7 +116,7 @@ const HELP = {
       { term: "What's stored", text: "One file, ~/.config/herdr-app/data/worktree-sprawl/cache.json: the list of worktrees with their repository, branch and git status counts, the stale records, and each worktree's disk size with when it was measured. No file contents, nothing outside this machine." },
       { term: "When you open Worktrees", text: "The last results show at once (the header says \"Showing cached results … updating\"). Folders and git state are re-read in the background, usually in a second or two. Disk sizes older than the re-measure time are measured again with du; newer ones are reused." },
       { term: "While it's open", text: "Every 60 seconds git state is re-read and only worktrees without a size are measured. Refresh always re-measures every worktree." },
-      { term: "Safety", text: "Deleting stays disabled until this session's own scan has finished, so nothing is ever removed based on cached data. Removal also re-checks for live terminals first." },
+      { term: "Safety", text: "Deleting stays disabled until this session's own scan has finished, so nothing is ever removed based on cached data. An incomplete scan (a folder that couldn't be fully read) is not saved. Removal also re-checks for live terminals first." },
       { term: "Re-measure time", text: "Shorter keeps sizes more accurate but runs du more often on open, which takes several seconds for worktrees with node_modules or build output. Longer opens faster with possibly older sizes." },
       { term: "Turning it off", text: "Deletes the cache file and writes nothing more. Every open then does a full scan, including du on every worktree, before the map appears." },
       "The cache is ignored if the folders to scan have changed since it was saved, and it's rebuilt after the next scan.",
@@ -140,8 +137,8 @@ const HELP = {
       { term: "Delete selected", text: "Tick the box in an orphan’s corner (or use Select to delete in its details) to pick specific ones." },
       { term: "What removal does", text: "Runs git worktree remove, which deletes the folder and git's record of it. The branch and all its commits are kept, so you can recreate the worktree later." },
       { term: "Uncommitted changes and local files", text: "Orphans with uncommitted changes, or with ignored local files git would delete too (.env, local config; build output like node_modules doesn't count), are listed separately. You choose whether to remove only the clean ones or those as well." },
-      { term: "Final checks", text: "Right before each removal, with symlinks resolved, it checks again that no terminal is inside the worktree and that git doesn't have it locked. If git's lock state can't be read, the worktree is skipped." },
-      "Deleting is available only after a complete scan this session, never while scanning, measuring or pruning.",
+      { term: "Final checks", text: "Right before each removal, with symlinks resolved, it checks again that no terminal is inside the worktree and that git doesn't have it locked, and reads its changes and ignored local files again: a worktree that gained either since the scan is skipped. Choosing to discard covers only what the confirmation listed for that worktree. If git's lock state or the worktree's state can't be read, the worktree is skipped." },
+      "Deleting is available only after a complete scan this session, never while scanning, measuring or pruning. A scan that couldn't fully read one of the folders is incomplete: it shows what it found and says which folder failed, and deleting stays off.",
     ],
   },
 };
@@ -252,9 +249,8 @@ async function physicalPaths(paths) {
   const out = new Map(list.map((p) => [p, p]));
   for (let i = 0; i < list.length; i += 200) {
     const chunk = list.slice(i, i + 200);
-    const r = await safeExec("/bin/sh", ["-c", 'for p in "$@"; do (cd -- "$p" 2>/dev/null && pwd -P) || echo; done', "sh", ...chunk], { timeout: 20_000 });
-    const lines = r.stdout.split("\n");
-    chunk.forEach((p, j) => { const v = (lines[j] ?? "").trim(); if (v) out.set(p, v); });
+    const r = await safeExec("/bin/sh", ["-c", PHYSICAL_SCRIPT, "sh", ...chunk], { timeout: 20_000 });
+    for (const [p, v] of readPhysical(chunk, r.stdout)) out.set(p, v);
   }
   return out;
 }
@@ -308,38 +304,35 @@ function linkTerminals() {
 
 // ---------------------------------------------------------------- git
 
+const gitIn = (path, args) => safeExec("git", ["-C", path, ...args], { timeout: 20_000 });
+
+/** The two reads that say what removing a worktree would lose: its changes and its ignored files. */
+const worktreeState = (path) => Promise.all([
+  gitIn(path, ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"]),
+  // Ignored files git worktree remove deletes without --force; --directory stops at ignored folders.
+  gitIn(path, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"]),
+]);
+
 async function inspectWorktree(path) {
-  const git = (args) => safeExec("git", ["-C", path, ...args], { timeout: 20_000 });
-  const dirs = await git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
-  if (dirs.code !== 0) return null;
-  const [gitDir, commonDir] = dirs.stdout.trim().split("\n");
+  const git = (args) => gitIn(path, args);
+  // One path per call: two in one output can't be told apart when a path has a newline.
+  const [git1, git2] = await Promise.all([
+    git(["rev-parse", "--path-format=absolute", "--git-dir"]),
+    git(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+  ]);
+  if (git1.code !== 0 || git2.code !== 0) return null;
+  const gitDir = chomp(git1.stdout), commonDir = chomp(git2.stdout);
   // A main checkout or a submodule has git dir == common dir: not a linked worktree.
   if (!gitDir || !commonDir || gitDir === commonDir) return null;
   const repoRoot = commonDir.endsWith("/.git") ? commonDir.slice(0, -5) : commonDir;
 
-  const [status, log, unpushed, ignored] = await Promise.all([
-    git(["status", "--porcelain=v2", "--branch", "--untracked-files=normal"]),
+  const [[status, ignored], log, unpushed] = await Promise.all([
+    worktreeState(path),
     git(["log", "-1", "--format=%ct%x09%s"]),
     git(["rev-list", "--count", "HEAD", "--not", "--remotes"]),
-    // Ignored files git worktree remove deletes without --force; --directory stops at ignored folders.
-    git(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"]),
   ]);
-  const localFiles = ignored.code === 0
-    ? ignored.stdout.split("\n").map((l) => l.trim()).filter(Boolean).filter((entry) => {
-      const name = entry.replace(/\/$/, "").split("/").pop();
-      return !REGENERABLE.has(name) && !/\.(pyc|log)$/.test(name);
-    })
-    : [];
-  let branch = null, upstream = null, ahead = 0, behind = 0, changed = 0, untracked = 0;
-  for (const line of status.stdout.split("\n")) {
-    if (line.startsWith("# branch.head ")) { const b = line.slice(14); branch = b === "(detached)" ? null : b; }
-    else if (line.startsWith("# branch.upstream ")) upstream = line.slice(18);
-    else if (line.startsWith("# branch.ab ")) {
-      const m = /\+(\d+) -(\d+)/.exec(line);
-      if (m) { ahead = Number(m[1]); behind = Number(m[2]); }
-    } else if (line.startsWith("? ")) untracked += 1;
-    else if (/^[12u] /.test(line)) changed += 1;
-  }
+  const localFiles = ignored.code === 0 ? localEntries(ignored.stdout) : [];
+  const { branch, upstream, ahead, behind, changed, untracked } = readStatus(status.stdout);
   const [ct, ...subject] = log.stdout.trim().split("\t");
   return {
     path,
@@ -367,18 +360,12 @@ async function inspectWorktree(path) {
 
 /** Locked worktrees and records whose folder is gone, per repo. */
 async function repoRecords(repoRoot) {
-  const r = await safeExec("git", ["-C", repoRoot, "worktree", "list", "--porcelain"], { timeout: 20_000 });
-  const ok = r.code === 0;
-  const locked = new Set();
-  const stale = [];
-  let current = null;
-  for (const line of `${r.stdout}\n`.split("\n")) {
-    if (line.startsWith("worktree ")) current = { path: line.slice(9) };
-    else if (line === "" && current) current = null;
-    else if (current && line.startsWith("locked")) locked.add(current.path);
-    else if (current && line.startsWith("prunable")) stale.push({ repoRoot, path: current.path, reason: line.slice(9) });
-  }
-  return { ok, locked, stale };
+  const list = (extra) => safeExec("git", ["-C", repoRoot, "worktree", "list", "--porcelain", ...extra], { timeout: 20_000 });
+  // -z needs git 2.36; an older git refuses it and is read by line (see lockUnknown for what that can't tell).
+  let sep = "\0";
+  let r = await list(["-z"]);
+  if (r.code !== 0) { sep = "\n"; r = await list([]); }
+  return { ok: r.code === 0, ...readWorktreeList(r.stdout, sep, repoRoot) };
 }
 
 // ---------------------------------------------------------------- view
@@ -395,7 +382,8 @@ export default class WorktreeSprawl extends View {
     this.sizes = {};
     this.sizeAt = {};               // path -> ms when its size was measured
     this.liveScan = false;          // true while the list is confirmed by a complete scan this session
-    this.everLive = false;          // a scan has completed this session (cached results replaced)
+    this.everLive = false;          // a scan has finished this session (cached results replaced)
+    this.incomplete = false;        // the last scan couldn't fully read a folder: its list may miss worktrees
     this.queued = null;             // a scan asked for while busy: "missing" | "stale" | "all"
     this.pruning = false;
     // Render timing, shown with Settings > Diagnostics on: Herdr interrupts a render that takes too long
@@ -424,7 +412,7 @@ export default class WorktreeSprawl extends View {
     this.selected = new Set();
     this.confirm = null;
     this.addingButton = false;      // the launcher button is being added to the layout
-    this.pendingRemove = null;      // a confirmed removal waiting for the running scan: { paths, discard }
+    this.pendingRemove = null;      // a confirmed removal waiting for the running scan: { paths, shown }
     this.deleting = null;
     this.failures = [];
     this.showSettings = false;
@@ -565,9 +553,11 @@ export default class WorktreeSprawl extends View {
           // -H: a configured folder that is itself a symlink is followed (links below it are not).
           const r = await safeExec("find", ["-H", dir, "-maxdepth", String(SCAN_DEPTH),
             "(", "-name", "node_modules", "-o", "-name", ".venv", "-o", "-name", ".terraform", ")", "-prune",
-            "-o", "-name", ".git", "-type", "f", "-print"], { timeout: 60_000 });
-          if (r.code !== 0 && !r.stdout.trim()) { rootErrors.push({ root, message: firstLine(r.stderr) || "Not readable" }); continue; }
-          for (const line of r.stdout.split("\n")) if (line.endsWith("/.git")) found.add(line.slice(0, -5));
+            "-o", "-name", ".git", "-type", "f", "-print0"], { timeout: 60_000 });
+          // Any failure makes this root's list incomplete; what it did find is still shown.
+          const res = readFind(r);
+          if (res.error) rootErrors.push({ root, message: res.error });
+          for (const path of res.paths) found.add(path);
         }
         this.progress = { label: "Reading git state", done: 0, total: found.size };
         scx.notify();
@@ -588,10 +578,11 @@ export default class WorktreeSprawl extends View {
         const lockedReal = await physicalPaths(lockedRaw);
         const lockedKeys = new Set(lockedRaw.flatMap((p) => [pkey(p), pkey(lockedReal.get(p))]));
         const failedRepos = new Set(records.filter((r) => !r.ok).map((r) => r.repo));
+        const recOf = new Map(records.map((r) => [r.repo, r]));
         for (const w of inspected) {
           w.locked = lockedKeys.has(pkey(w.path)) || lockedKeys.has(pkey(w.real));
           // Lock state unreadable: never offer it for removal (fail closed).
-          w.lockUnknown = failedRepos.has(w.repoRoot);
+          w.lockUnknown = failedRepos.has(w.repoRoot) || lockUnknown(recOf.get(w.repoRoot), w.path, w.real);
         }
 
         if (JSON.stringify(roots) !== JSON.stringify(this.roots())) {
@@ -603,6 +594,7 @@ export default class WorktreeSprawl extends View {
           this.knownRepos = new Set([...inspected.map((w) => w.repoRoot), ...records.filter((r) => r.ok).map((r) => r.repo)]);
           this.cwdReal = real;
           this.rootErrors = rootErrors;
+          this.incomplete = rootErrors.length > 0;
           this.scannedAt = Date.now();
           const known = new Set(this.items.map((w) => w.path));
           for (const p of [...this.selected]) if (!known.has(p)) this.selected.delete(p);
@@ -616,11 +608,12 @@ export default class WorktreeSprawl extends View {
       scx.notify();
       if (ok) {
         await this.measure(scx, sizes);
-        // Deleting opens only after a complete, successful scan and measurement.
-        this.liveScan = true;
+        // Deleting opens only after a complete, successful scan and measurement. An incomplete one
+        // (a folder not fully read) is shown but keeps deleting closed and is not cached.
+        this.liveScan = !this.incomplete;
         this.everLive = true;
         this.loaded = true;
-        await this.saveCache(roots);
+        if (this.liveScan) await this.saveCache(roots);
         if (this.pruneReport) {
           const { before, failed } = this.pruneReport;
           const cleared = Math.max(0, before - this.stale.length);
@@ -639,8 +632,8 @@ export default class WorktreeSprawl extends View {
         // A removal confirmed while this scan ran: do it now, against what the scan just found.
         const pending = this.pendingRemove;
         this.pendingRemove = null;
-        if (ok) { this.remove(pending.paths, scx, pending); return; }
-        notify({ title: "Nothing was removed", body: "The scan failed, so the worktrees were left alone.", level: "warning" });
+        if (ok && this.liveScan) { this.remove(pending.paths, scx, { shown: pending.shown }); return; }
+        notify({ title: "Nothing was removed", body: ok ? "A folder could not be fully scanned, so the worktrees were left alone." : "The scan failed, so the worktrees were left alone.", level: "warning" });
       }
       this.runQueued(scx);
     });
@@ -697,6 +690,8 @@ export default class WorktreeSprawl extends View {
 
   async writeCache(roots) {
     if (!this.prefs().cache) return;
+    // Only a complete scan of this session is ever written: not a partial list, not while one is being replaced.
+    if (!this.liveScan || this.incomplete) return;
     // A snapshot made from other folders than the current ones is never written.
     if (JSON.stringify(roots) !== JSON.stringify(this.roots())) return;
     try {
@@ -737,7 +732,7 @@ export default class WorktreeSprawl extends View {
   setCaching(on, cx) {
     this.savePrefs({ cache: on });
     cx.spawn(async (scx) => {
-      // Off: nothing stays on disk. On: save what's on screen now.
+      // Off: nothing stays on disk. On: save what's on screen now, if it is a complete scan (see writeCache).
       if (on) await this.saveCache(); else await this.clearCache();
       scx.notify();
     });
@@ -845,6 +840,11 @@ export default class WorktreeSprawl extends View {
   }
 
   askRemove(paths, kind, cx) {
+    // After an incomplete scan nothing can be removed (see remove): no confirmation, the notice says why.
+    if (this.incomplete && !this.busyWork() && !this.demo) {
+      notify({ title: "Nothing was removed", body: "The last scan was incomplete, so deleting is off. Fix the folder or remove it in Settings, then press Refresh.", level: "warning" });
+      return;
+    }
     this.confirm = { paths, kind };
     this.keys.focus(); // so Enter and Escape answer the confirmation
     cx.notify();
@@ -874,7 +874,7 @@ export default class WorktreeSprawl extends View {
       if (key === "escape") { this.confirm = null; cx.notify(); }
       else if (key === "enter") {
         const { clean } = this.confirmParts(this.model());
-        if (clean.length) this.remove(clean.map((t) => t.path), cx, { discard: false });
+        if (clean.length) this.remove(clean.map((t) => t.path), cx);
       }
       return;
     }
@@ -891,16 +891,17 @@ export default class WorktreeSprawl extends View {
   }
 
   /**
-   * Removes worktrees the person confirmed. `discard` is true only when they chose to discard uncommitted
-   * changes and local files: without it a worktree that has either by now is skipped, never forced.
+   * Removes worktrees the person confirmed. `shown` is set only when they chose to discard: per path,
+   * { dirty, local } as the confirmation they clicked listed it. Changes or local files a worktree has
+   * by now that were not listed there skip it; without `shown` nothing is discarded or forced.
    */
-  remove(paths, cx, { discard = false } = {}) {
+  remove(paths, cx, { shown = null } = {}) {
     this.confirm = null;
     if (this.demo) { cx.notify(); return; }
     if (this.deleting || this.pruning) { cx.notify(); return; }
     if (this.busyWork() || !this.liveScan) {
       // A scan is running (or none has finished yet): the removal starts by itself when it ends.
-      this.pendingRemove = { paths, discard };
+      this.pendingRemove = { paths, shown };
       if (!this.busyWork()) this.scan(cx, { sizes: "missing" });
       cx.notify();
       return;
@@ -915,10 +916,9 @@ export default class WorktreeSprawl extends View {
       let removed = 0, freed = 0;
       for (const path of paths) {
         const tile = byPath.get(path);
-        let skip = null;
+        let skip = null, force = false;
         if (!tile) skip = "no longer listed";
         else if (tile.locked) skip = tile.lockUnknown ? "lock state unknown" : "locked";
-        else if (!discard && (tile.dirty || tile.hasLocal)) skip = tile.dirty ? "it now has uncommitted changes" : "it now has local files";
         else {
           // Final checks right before the destructive command, with symlinks resolved:
           // no live terminal inside it, and git's own records still say it isn't locked.
@@ -929,13 +929,17 @@ export default class WorktreeSprawl extends View {
           const lockedReal = rec.ok ? await physicalPaths([...rec.locked]) : new Map();
           if (links.some((l) => within(l.cwd, real.get(l.cwd), target))) skip = "now in use";
           else if (!rec.ok) skip = "could not read git's lock state";
+          else if (lockUnknown(rec, target.path, target.real)) skip = "lock state unknown";
           else if ([...rec.locked].some((p) => [pkey(p), pkey(lockedReal.get(p))].some((k) => k === pkey(target.path) || k === pkey(target.real)))) skip = "locked";
+          // Last, its git state as it is now, judged against what the confirmation showed for it: changes or
+          // ignored local files (git deletes those with the folder) that were not listed there skip it, as does a state that can't be read.
+          else ({ skip, force } = removalDecision(freshState(...(await worktreeState(path))), shown?.[path]));
         }
         if (skip) {
           this.failures.push(`${tilde(path)}: skipped (${skip})`);
         } else {
-          // --force only for uncommitted changes, which the person chose to discard in the confirmation.
-          const args = ["-C", tile.repoRoot, "worktree", "remove", ...(discard && tile.dirty ? ["--force"] : []), path];
+          // --force only for uncommitted changes the confirmation listed and the worktree still has.
+          const args = ["-C", tile.repoRoot, "worktree", "remove", ...(force ? ["--force"] : []), path];
           const r = await safeExec("git", args, { timeout: 180_000 });
           if (r.code === 0) {
             removed += 1;
@@ -1223,6 +1227,10 @@ export default class WorktreeSprawl extends View {
     const body = [this.header(c, m)];
     if (this.prefs().debug) body.push(this.timingLine(c, m));
     if (this.error) body.push(notice(c, { title: "Scan failed", body: this.error }));
+    else if (this.incomplete) body.push(notice(c, {
+      title: "Scan incomplete",
+      body: `${this.rootErrors.map((e) => `${tilde(expand(e.root))}: ${e.message}`).join(" · ")}. Worktrees may be missing from this list, so deleting is off. Fix the folder or remove it in Settings, then press Refresh.`,
+    }));
     if (this.deleting) body.push(notice(c, { tone: c.accent, title: `Removing worktrees… ${this.deleting.done}/${this.deleting.total}`, body: "Running git worktree remove." }));
     else if (this.pendingRemove) body.push(notice(c, { tone: c.accent, title: `Removing ${plural(this.pendingRemove.paths.length, "worktree")} when the scan finishes…`, body: "Nothing else to do: it starts by itself. Esc cancels." }));
     else if (this.confirm) body.push(this.confirmBar(c, m));
@@ -1318,7 +1326,7 @@ export default class WorktreeSprawl extends View {
     };
     const status = this.pruning ? "Pruning records…" : this.scanning ? (this.everLive || !this.loaded ? "Scanning…" : `Showing cached results from ${when(this.scannedAt)} · updating…`)
       : this.sizing ? `Measuring disk use… ${this.sizing.done}/${this.sizing.total}`
-        : this.scannedAt ? `Updated ${when(this.scannedAt)}` : "";
+        : this.scannedAt ? `${this.incomplete ? "Incomplete scan" : "Updated"} ${when(this.scannedAt)}` : "";
     const summaryLead = !this.loaded ? "Loading…" : `${plural(m.tiles.length, "worktree")} · ${formatKB(m.totalKB)} ·`;
     const lockedOrphans = m.allOrphans.length - m.orphans.length;
     const summaryOrphans = `${plural(m.allOrphans.length, "orphan")} (${formatKB(m.orphanKB)}${lockedOrphans ? `, ${lockedOrphans} locked` : ""})`;
@@ -1364,10 +1372,11 @@ export default class WorktreeSprawl extends View {
       .child(button("wtm-confirm-cancel", "Cancel", (_e, cx) => { this.confirm = null; cx.notify(); }, c, { variant: "outline" }))
       .when(clean.length > 0, (el) => el.child(button("wtm-confirm-clean",
         risky.length ? `Remove ${clean.length} clean` : `Remove ${clean.length}`,
-        (_e, cx) => this.remove(clean.map((t) => t.path), cx, { discard: false }), c, { variant: risky.length ? "outline" : "danger" })))
+        (_e, cx) => this.remove(clean.map((t) => t.path), cx), c, { variant: risky.length ? "outline" : "danger" })))
       .when(risky.length > 0, (el) => el.child(button("wtm-confirm-all",
         `Remove all ${targets.length}, discard ${dirty.length && local.length ? "changes and local files" : dirty.length ? "changes" : "local files"}`,
-        (_e, cx) => this.remove(targets.map((t) => t.path), cx, { discard: true }), c, { variant: "danger" })));
+        // What this confirmation lists per worktree, as drawn: the discard choice covers that and no more.
+        (_e, cx) => this.remove(targets.map((t) => t.path), cx, { shown: Object.fromEntries(targets.map((t) => [t.path, { dirty: t.dirty, local: t.hasLocal }])) }), c, { variant: "danger" })));
     return v_flex().w_full().gap(G.sm).p(G.md).rounded(R.control).bg(c.card).border_1().border_color(c.destructive)
       .child(div().text_size(this.fs(12)).font_semibold().child(targets.length ? "Remove worktrees?" : "Nothing to remove"))
       .children(lines.map((l) => div().text_size(T.small).text_color(c.mutedForeground).child(l)))
@@ -1950,7 +1959,7 @@ export default class WorktreeSprawl extends View {
             .on_click((_e, ccx) => { this.selected.delete(x.path); ccx.notify(); })
             .child("✕")))))
       .child(button("wtm-del-selected-2", `Delete ${list.length} selected`, (_e, cx) => this.askRemove(list.map((x) => x.path), "selected", cx), c,
-        { variant: "danger", disabled: this.busyWork() || !this.liveScan, tooltip: this.liveScan && !this.busyWork() ? null : "Waiting for the scan to finish" }));
+        { variant: "danger", disabled: this.busyWork() || !this.liveScan, tooltip: this.liveScan && !this.busyWork() ? null : this.incomplete && !this.busyWork() ? "The last scan was incomplete" : "Waiting for the scan to finish" }));
   }
 
   // ------------------------------------------------------------ settings
